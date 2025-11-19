@@ -1,136 +1,119 @@
-import streamlit as st
+"""
+Helper functions for data quality checks, spatial analysis, and capacity monitoring.
+"""
+
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
 import pytz
-import pydeck as pdk
 from sklearn.neighbors import BallTree
 
-
+# Earth's radius in metres (used for distance calculations)
 EARTH_RADIUS_M = 6_371_000
 
 
-# --------------------------------------------------------------------------------------------#
-def non_numeric_mask(series):
+# ============================================================================
+# DATA QUALITY VALIDATION
+# ============================================================================
+
+def _is_non_numeric(series: pd.Series) -> pd.Series:
+    """Check if series values are non-numeric (helper for validation)."""
     return ~series.astype(str).str.isnumeric()
 
 
-def dq_validity_bike_hire(df, return_masks=False):
+def dq_validity_bike_hire(df: pd.DataFrame, return_masks: bool = False):
+    """
+    Perform data quality validation on bike hire trip data.
+
+    Args:
+        df: DataFrame containing trip records
+        return_masks: If True, return both summary and boolean masks for each rule
+
+    Returns:
+        Summary DataFrame (and optionally dict of boolean masks)
+    """
     df = df.copy()
     df["start_date"] = pd.to_datetime(df["start_date"], errors="coerce")
 
-    # Define all validation rules
+    # Define validation rules
     masks = {
         "Year not 2015-2023": ~df["start_date"].dt.year.between(2015, 2023),
         "Duration ≤ 0 OR ≥ 86400": (df["duration"] <= 0) | (df["duration"] >= 86400),
-        "bike_id non-numeric": non_numeric_mask(df["bike_id"]),
-        "start_station_id non-numeric": non_numeric_mask(df["start_station_id"]),
-        "end_station_id non-numeric": non_numeric_mask(df["end_station_id"]),
-        "rental_id non-numeric": non_numeric_mask(df["rental_id"]),
+        "bike_id non-numeric": _is_non_numeric(df["bike_id"]),
+        "start_station_id non-numeric": _is_non_numeric(df["start_station_id"]),
+        "end_station_id non-numeric": _is_non_numeric(df["end_station_id"]),
+        "rental_id non-numeric": _is_non_numeric(df["rental_id"]),
     }
 
     # Build summary table
-    summary = pd.DataFrame(
-        {
-            "rule": list(masks.keys()),
-            "invalid_rows": [mask.sum() for mask in masks.values()],
-        }
-    )
+    summary = pd.DataFrame({
+        "rule": list(masks.keys()),
+        "invalid_rows": [mask.sum() for mask in masks.values()],
+    })
     summary["total_rows"] = len(df)
-    summary["invalid_%"] = (
-        summary["invalid_rows"] / summary["total_rows"] * 100
-    ).round(2)
+    summary["invalid_%"] = (summary["invalid_rows"] / summary["total_rows"] * 100).round(2)
 
     return (summary, masks) if return_masks else summary
 
 
-# ------------------------------------------------------------------------------------------------#
-
-#
-# Bike Maintenance
-#
+# ============================================================================
+# MAINTENANCE TRIAGE
+# ============================================================================
 
 
-def bikes_flagged_for_service(df, min_issues=3):
-    fault_mask = df["invalid_duration"] | df["invalid_bike_id"]
-    return (
-        df[fault_mask]
-        .groupby("bike_id")
-        .size()
-        .reset_index(name="issues")
-        .query("issues >= @min_issues")
-        .sort_values("issues", ascending=False)
-    )
+def dq_validity_bike_triage(df: pd.DataFrame, return_masks: bool = False):
+    """
+    Data quality checks with operational labels for bike maintenance triage.
+    Similar to dq_validity_bike_hire but with user-friendly labels.
 
+    Args:
+        df: DataFrame containing trip records
+        return_masks: If True, return both summary and boolean masks
 
-def bikes_to_be_concerned(df, speed_kmh=15.0):
-    df = df.copy()
-    if "distance_m" not in df.columns:
-        if all(
-            col in df.columns
-            for col in ["start_lat", "start_lon", "end_lat", "end_lon"]
-        ):
-            lat1, lon1, lat2, lon2 = map(
-                np.radians,
-                [df["start_lat"], df["start_lon"], df["end_lat"], df["end_lon"]],
-            )
-            a = (
-                np.sin((lat2 - lat1) / 2) ** 2
-                + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
-            )
-            df["distance_m"] = 2 * EARTH_RADIUS_M * np.arcsin(np.sqrt(a))
-        else:
-            df["distance_m"] = df["duration"] * (speed_kmh * 1000 / 3600)
-    total_dist = (
-        df.groupby("bike_id")["distance_m"].sum().reset_index(name="total_distance_m")
-    )
-    median_dist = total_dist["total_distance_m"].median()
-    return total_dist[total_dist["total_distance_m"] > median_dist].assign(
-        flag_reason="Above median distance travelled"
-    )
-
-
-def dq_validity_bike_triage(df, return_masks=False):
+    Returns:
+        Summary DataFrame (and optionally dict of boolean masks)
+    """
+    # Define validation rules with operational context
     masks = {
-        "⚠️ Year not in 2015–2023 (possible test/faulty clock)": ~df[
-            "start_date"
-        ].dt.year.between(2015, 2023),
-        "⏱️ Duration ≤ 0 or > 24h (possible logging or docking error)": (
-            df["duration"] <= 0
-        )
-        | (df["duration"] >= 86400),
-        "🔧 Bike ID not recognised (likely unregistered or test bike)": non_numeric_mask(
-            df["bike_id"]
-        ),
-        "📍 Start station invalid (bike may not have docked in)": non_numeric_mask(
-            df["start_station_id"]
-        ),
-        "📍 End station invalid (bike may not have docked out)": non_numeric_mask(
-            df["end_station_id"]
-        ),
-        "🧾 Rental session corrupt or missing ID": non_numeric_mask(df["rental_id"]),
+        "⚠️ Year not in 2015–2023 (possible test/faulty clock)":
+            ~df["start_date"].dt.year.between(2015, 2023),
+        "⏱️ Duration ≤ 0 or > 24h (possible logging or docking error)":
+            (df["duration"] <= 0) | (df["duration"] >= 86400),
+        "🔧 Bike ID not recognised (likely unregistered or test bike)":
+            _is_non_numeric(df["bike_id"]),
+        "📍 Start station invalid (bike may not have docked in)":
+            _is_non_numeric(df["start_station_id"]),
+        "📍 End station invalid (bike may not have docked out)":
+            _is_non_numeric(df["end_station_id"]),
+        "🧾 Rental session corrupt or missing ID":
+            _is_non_numeric(df["rental_id"]),
     }
 
-    summary = {rule: mask.sum() for rule, mask in masks.items()}
-    summary_df = pd.DataFrame.from_dict(
-        summary, orient="index", columns=["Flagged Records"]
-    )
-    summary_df.index.name = "Validation Rule"
-    summary_df = summary_df.reset_index()
+    # Build summary table
+    summary_df = pd.DataFrame({
+        "Validation Rule": list(masks.keys()),
+        "Flagged Records": [mask.sum() for mask in masks.values()],
+    })
 
-    if return_masks:
-        return summary_df, masks
-    return summary_df
+    return (summary_df, masks) if return_masks else summary_df
 
 
-# ------------------------------------------------------------------------------------------------------------------------------#
+# ============================================================================
+# STATION CAPACITY MONITORING
+# ============================================================================
 
-#
-# Station Capacity
-#
+def get_bikes_at_station_date(df: pd.DataFrame, start_dt: datetime, end_dt: datetime) -> pd.DataFrame:
+    """
+    Count unique bikes present at each station within a time window.
 
+    Args:
+        df: Trip DataFrame with end_date and end_station_id
+        start_dt: Start of time window
+        end_dt: End of time window
 
-def get_bikes_at_station_date(df, start_dt, end_dt):
+    Returns:
+        DataFrame with end_station_id and bikes_present count
+    """
     df_window = df[(df["end_date"] >= start_dt) & (df["end_date"] < end_dt)]
     return (
         df_window.groupby("end_station_id")["bike_id"]
@@ -139,29 +122,39 @@ def get_bikes_at_station_date(df, start_dt, end_dt):
     )
 
 
-def get_bikes_at_station_right_now(df):
+def get_bikes_at_station_right_now(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Returns number of bikes at each end station up to the simulated current time (17 June 2022 with today's clock).
+    Count bikes at each station based on trips in the last hour.
+    Uses current date/time but mapped to 2022 (since dataset is from 2022).
+
+    Args:
+        df: Trip DataFrame with end_date and end_station_id
+
+    Returns:
+        DataFrame with end_station_id and bikes_present count
     """
     uk_tz = pytz.timezone("Europe/London")
     now_uk = datetime.now(uk_tz)
-    hour_minute = now_uk.strftime("%H:%M")
-    reference_now = pd.Timestamp(f"2022-06-17 {hour_minute}", tz=uk_tz)
-    one_hour_ago = reference_now - timedelta(hours=1)
 
-    df_filtered = df[
-        (df["end_date"] >= one_hour_ago) & (df["end_date"] < reference_now)
-    ]
+    # Map current date/time to 2022
+    now_2022 = now_uk.replace(year=2022)
+    one_hour_ago = now_2022 - timedelta(hours=1)
 
-    # Count unique bike IDs per end station
-    return (
-        df_filtered.groupby("end_station_id")["bike_id"]
-        .nunique()
-        .reset_index(name="bikes_present")
-    )
+    return get_bikes_at_station_date(df, one_hour_ago, now_2022)
 
 
-def merge_station_status(stations, bikes, thresh=0.75):
+def merge_station_status(stations: pd.DataFrame, bikes: pd.DataFrame, thresh: float = 0.75) -> pd.DataFrame:
+    """
+    Merge station metadata with current bike counts and calculate capacity metrics.
+
+    Args:
+        stations: DataFrame with station info (id, docks_count, etc.)
+        bikes: DataFrame with bike counts (end_station_id, bikes_present)
+        thresh: Threshold for "at_capacity" flag (default 0.75 = 75%)
+
+    Returns:
+        Merged DataFrame with capacity_pct and at_capacity columns
+    """
     merged = stations.merge(bikes, left_on="id", right_on="end_station_id", how="left")
     merged["bikes_present"] = merged["bikes_present"].fillna(0).astype(int)
     merged["capacity_pct"] = merged["bikes_present"] / merged["docks_count"]
@@ -169,50 +162,67 @@ def merge_station_status(stations, bikes, thresh=0.75):
     return merged
 
 
-def build_ball_tree(df):
-    coords = np.radians(df[["latitude", "longitude"]].to_numpy())
-    return BallTree(coords, metric="haversine"), coords
+def get_under_capacity_stations(df: pd.DataFrame, capacity_threshold: float = 0.25) -> pd.DataFrame:
+    """
+    Filter stations below a capacity threshold (e.g., < 25% full).
 
+    Args:
+        df: Station DataFrame with capacity_pct column
+        capacity_threshold: Maximum capacity to include (default 0.25)
 
-def get_nearest_stations(tree, coords, df, idx, k=5):
-    dist, ids = tree.query(coords[idx].reshape(1, -1), k=k + 1)
-    dists_m = dist[0][1:] * EARTH_RADIUS_M
-    return (
-        df.iloc[ids[0][1:]].assign(distance_m=dists_m.round(1)).reset_index(drop=True)
-    )
-
-
-def get_under_capacity_stations(df, capacity_threshold=0.25):
+    Returns:
+        Filtered DataFrame sorted by capacity
+    """
     return df[df["capacity_pct"] < capacity_threshold].sort_values("capacity_pct")
 
 
-def find_suitable_rebalance_target(tree, coords, df, idx, k=5):
+# ============================================================================
+# SPATIAL ANALYSIS (Rebalancing)
+# ============================================================================
+
+def build_ball_tree(df: pd.DataFrame):
     """
-    Returns up to k nearest stations (excluding self) that have at least 50% dock availability.
+    Build a spatial index for fast nearest-neighbor queries.
+
+    Args:
+        df: DataFrame with latitude and longitude columns
+
+    Returns:
+        Tuple of (BallTree object, radians coordinates array)
     """
+    coords_radians = np.radians(df[["latitude", "longitude"]].to_numpy())
+    tree = BallTree(coords_radians, metric="haversine")
+    return tree, coords_radians
 
-    EARTH_RADIUS_M = 6_371_000
 
-    # Find k+1 because the first result is the origin station itself
-    dist, ids = tree.query(coords[idx].reshape(1, -1), k=k + 1)
-    dists_m = dist[0][1:] * EARTH_RADIUS_M  # exclude self
-    nearest_ids = ids[0][1:]
+def find_suitable_rebalance_target(tree: BallTree, coords: np.ndarray, df: pd.DataFrame,
+                                   idx: int, k: int = 5) -> pd.DataFrame:
+    """
+    Find nearby stations with available dock capacity for bike rebalancing.
 
-    # Get candidate stations
-    candidates = df.iloc[nearest_ids].copy()
-    candidates["distance_m"] = dists_m.round(1)
+    Args:
+        tree: BallTree spatial index
+        coords: Coordinate array in radians
+        df: Station DataFrame with capacity info
+        idx: Index of origin station
+        k: Number of nearby stations to find (default 5)
 
-    # Calculate available docks and ratio
-    candidates["available_docks"] = (
-        candidates["docks_count"] - candidates["bikes_present"]
-    )
-    candidates["available_ratio"] = (
-        candidates["available_docks"] / candidates["docks_count"]
-    )
+    Returns:
+        DataFrame of candidate stations with 50%+ dock availability, sorted by availability
+    """
+    # Find k+1 nearest (first result is the origin station itself)
+    distances, indices = tree.query(coords[idx].reshape(1, -1), k=k + 1)
+
+    # Convert distances to metres and exclude origin station
+    distances_m = distances[0][1:] * EARTH_RADIUS_M
+    nearest_indices = indices[0][1:]
+
+    # Build candidate stations DataFrame
+    candidates = df.iloc[nearest_indices].copy()
+    candidates["distance_m"] = distances_m.round(1)
+    candidates["available_docks"] = candidates["docks_count"] - candidates["bikes_present"]
+    candidates["available_ratio"] = candidates["available_docks"] / candidates["docks_count"]
 
     # Filter for stations with at least 50% dock availability
-    return (
-        candidates[candidates["available_ratio"] >= 0.5]
-        .sort_values("available_ratio", ascending=False)
-        .reset_index(drop=True)
-    )
+    suitable = candidates[candidates["available_ratio"] >= 0.5]
+    return suitable.sort_values("available_ratio", ascending=False).reset_index(drop=True)

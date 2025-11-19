@@ -1,52 +1,51 @@
+"""
+KPI Summary Dashboard - Shows operational metrics for today and current month.
+Displays trip counts, bike performance, station usage, and capacity alerts.
+"""
+
 import streamlit as st
 import pandas as pd
-from datetime import datetime, timedelta
+from datetime import datetime
 import pytz
 from utils.data_loader import load_trips_data, load_stations_data
-from utils.helper import (
-    dq_validity_bike_hire,
-    get_bikes_at_station_right_now,
-)
+from utils.helper import dq_validity_bike_hire, get_bikes_at_station_right_now
 
 
 def show_kpi_summary():
+    """Main function to render the KPI Summary dashboard page."""
     st.subheader("📊 KPI Summary")
 
-    # Fake refresh button
+    # Add refresh button
     colA, colB = st.columns([6, 1])
     with colB:
         if st.button("🔄 Refresh"):
             st.experimental_rerun()
 
-    # Load trip data and station data
+    # Load data
     trips_df = load_trips_data()
     stations_df = load_stations_data()
 
-    # Convert start_date to London timezone (BST-aware)
-    trips_df["start_date"] = pd.to_datetime(
-        trips_df["start_date"], utc=True
-    ).dt.tz_convert("Europe/London")
+    # Convert timestamps to London timezone
+    trips_df["start_date"] = pd.to_datetime(trips_df["start_date"], utc=True).dt.tz_convert("Europe/London")
 
-    # Get current time in BST and simulate that time on 17 June 2022
+    # Calculate time boundaries for analysis (map current date to 2022 for dataset)
     uk_tz = pytz.timezone("Europe/London")
     now_uk = datetime.now(uk_tz)
-    hour_minute = now_uk.strftime("%H:%M")
+    # Use today's date/time but in 2022 to match the dataset
+    now_2022 = now_uk.replace(year=2022)
+    today_date = now_2022.date()
+    start_of_day = uk_tz.localize(datetime.combine(today_date, datetime.min.time()))
+    start_of_month = start_of_day.replace(day=1)
 
-    # Simulate 17 June 2022 with "now" time and related references
-    reference_date_now = pd.Timestamp(f"2022-06-17 {hour_minute}", tz=uk_tz)
-    reference_date_full = pd.Timestamp("2022-06-17", tz=uk_tz)
-    start_of_month = reference_date_full.replace(day=1)
-    yesterday = reference_date_full - timedelta(days=1)
-
-    # Today's data (simulated for 17 June 2022)
+    # Today's data
     today_df = trips_df[
-        (trips_df["start_date"] >= reference_date_full)
-        & (trips_df["start_date"] < reference_date_now)
+        (trips_df["start_date"] >= start_of_day)
+        & (trips_df["start_date"] < now_2022)
     ]
 
     # KPI Display
     st.markdown(
-        f"### \U00002705 Today's Activity (17 June 2022 – up to {hour_minute} BST)"
+        f"### \U00002705 Today's Activity ({today_date.strftime('%d %B %Y')} – up to {now_2022.strftime('%H:%M')} BST)"
     )
     trips_today = len(today_df)
     unique_bikes_today = today_df["bike_id"].nunique()
@@ -105,10 +104,12 @@ def show_kpi_summary():
 
     # Display Top Bike
     st.markdown("#### \U0001f6b2 Top Bike Today")
+    st.caption("The bike with the most completed trips today")
     st.metric("Bike ID", top_bike_today, f"{trips_top_bike_today} trips")
 
     # Display Bike with Most Issues
     st.markdown("#### \U0001f527 Bike with Most Issues Today")
+    st.caption("The bike with the most data quality issues (negative/zero duration, missing stations, etc.)")
     st.metric("Bike ID", top_faulty_bike, f"{top_faulty_bike_issues} issues")
 
     # Display Total Bikes with Issues
@@ -119,10 +120,10 @@ def show_kpi_summary():
     # SECTION 2: MONTHLY SUMMARY
     month_df = trips_df[
         (trips_df["start_date"] >= start_of_month)
-        & (trips_df["start_date"] < reference_date_full)
+        & (trips_df["start_date"] < start_of_day)
     ]
 
-    st.markdown("### \U0001f4c5 Monthly Summary – June (up to 17th)")
+    st.markdown(f"### \U0001f4c5 Monthly Summary – {start_of_month.strftime('%B')} (up to {today_date.strftime('%d %B')})")
 
     # Same summary metrics for monthly too
     total_trips = len(month_df)
@@ -183,9 +184,11 @@ def show_kpi_summary():
 
     # Display bike KPIs for the month
     st.markdown("#### \U0001f6b2 Top Bike This Month")
+    st.caption("The bike with the most completed trips this month (excluding today)")
     st.metric("Bike ID", top_bike_month, f"{trips_top_bike_month} trips")
 
     st.markdown("#### \U0001f527 Bike with Most Issues This Month")
+    st.caption("The bike with the most data quality issues this month (excluding today)")
     st.metric(
         "Bike ID", top_faulty_bike_month, f"{top_faulty_bike_issues_month} issues"
     )
@@ -198,6 +201,7 @@ def show_kpi_summary():
 
     # Redistribution KPIs
     st.markdown("### \U0001f500 Station Summary")
+    st.caption(f"📍 Based on bike locations in the last hour (up to {now_2022.strftime('%H:%M')} BST)")
     bikes_present_df = get_bikes_at_station_right_now(trips_df)
     station_status = stations_df.merge(
         bikes_present_df, how="left", left_on="id", right_on="end_station_id"
