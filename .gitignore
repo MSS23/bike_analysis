@@ -1,0 +1,36 @@
+# Byte-compiled / caches
+__pycache__/
+*.py[cod]
+
+# Virtual env
+.venv/
+venv/
+
+# Editor / OS cruft
+*.swp
+.DS_Store
+
+# Build artifacts
+build/
+dist/
+wheels/
+*.egg-info
+
+# Credentials - NEVER commit these
+credentials/*.json
+credentials/*.key
+
+# AI Models - included for Streamlit Cloud deployment
+# app/models/*.pkl
+# app/models/*.parquet
+
+# Data files (large - use Git LFS if needed)
+eda/storage/Bronze/*.parquet
+eda/storage/Silver/*.parquet
+
+# Claude Code configuration (project-specific)
+.claude/
+
+# Windows scripts
+*.bat
+*.ps1
