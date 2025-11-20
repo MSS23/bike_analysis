@@ -20,9 +20,9 @@ wheels/
 credentials/*.json
 credentials/*.key
 
-# AI Models (large files - use Git LFS if needed)
-app/models/*.pkl
-app/models/*.parquet
+# AI Models - included for Streamlit Cloud deployment
+# app/models/*.pkl
+# app/models/*.parquet
 
 # Data files (large - use Git LFS if needed)
 eda/storage/Bronze/*.parquet
