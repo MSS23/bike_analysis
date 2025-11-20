@@ -10,7 +10,7 @@ from pathlib import Path
 import pytz
 import joblib
 
-from app.utils.data_loader import load_stations_data
+from utils.data_loader import load_stations_data
 
 
 # Model storage paths
