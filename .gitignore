@@ -28,9 +28,6 @@ credentials/*.key
 eda/storage/Bronze/*.parquet
 eda/storage/Silver/*.parquet
 
-# Claude Code configuration (project-specific)
-.claude/
-
 # Windows scripts
 *.bat
 *.ps1
