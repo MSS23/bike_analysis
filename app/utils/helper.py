@@ -190,7 +190,8 @@ def build_ball_tree(df: pd.DataFrame):
     Returns:
         Tuple of (BallTree object, radians coordinates array)
     """
-    coords_radians = np.radians(df[["latitude", "longitude"]].to_numpy())
+    coords = df[["latitude", "longitude"]].astype(float).to_numpy()
+    coords_radians = np.radians(coords)
     tree = BallTree(coords_radians, metric="haversine")
     return tree, coords_radians
 
